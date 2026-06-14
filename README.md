@@ -1,143 +1,163 @@
 # Auto-Translade-video
 
-Tự động lồng tiếng video (YouTube / TikTok / Douyin / file local) sang **tiếng Việt** hoặc **tiếng Nhật**, giữ nguyên nhạc nền và hiệu ứng âm thanh gốc.
+Tu dong long tieng video YouTube / TikTok / Douyin / file local sang tieng Viet, giu lai nhac nen va hieu ung am thanh goc.
 
 ## Pipeline
 
-```
-URL/file → Download → Extract audio → (Demucs tách BGM)
-        → ASR (Azure Speech) → Dịch sang VI/JP (skill hoặc web AI)
-        → TTS (LucyLab cho VI, Azure cho JP)
-        → Khớp timeline → Mix với BGM → Ghép vào video
+```text
+URL/file -> Download -> Extract audio -> (Demucs tach BGM)
+        -> ASR (faster-whisper local hoac Azure Speech)
+        -> Dung de dich tay transcript
+        -> TTS (LucyLab cho VI, Azure cho JP)
+        -> Khop timeline -> Mix voi BGM -> Ghep vao video
 ```
 
-## Yêu cầu
+## Yeu cau
 
 - Python 3.10+
 - `ffmpeg` trong PATH
-- Tài khoản **Azure Speech** (ASR + JP TTS)
-- Tài khoản **LucyLab** (chỉ cần nếu lồng VI) – https://lucylab.io
-- (Tuỳ chọn) Google Gemini API key (để tự sinh metadata YouTube + thumbnail)
+- Tai khoan LucyLab neu long tieng Viet
+- Azure Speech chi bat buoc neu dung `ASR_PROVIDER=azure` hoac TTS tieng Nhat
+- Gemini API key la tuy chon, chi dung cho metadata / thumbnail
 
 ```bash
 pip install -r requirements.txt
-playwright install chromium      # cần cho download Douyin
-cp .env.example .env             # rồi điền key vào
+playwright install chromium
+cp .env.example .env
 ```
 
-## Hai cách dịch — chọn 1
+## Workflow dich transcript
 
-Bước dịch transcript là bước **duy nhất** cần can thiệp tay. Sau khi ASR xong, pipeline tự dừng và tạo file `TRANSLATE_PENDING.txt` trong work dir, chứa hướng dẫn cụ thể cho cả 2 cách dưới.
+Buoc dich transcript la buoc can can thiep tay. Sau khi ASR xong, pipeline tu dung va tao `TRANSLATE_PENDING.txt` trong work dir.
 
-### Cách A — Người dùng Claude Code (full auto)
-
-Mở repo trong [Claude Code](https://claude.com/claude-code) và bảo:
-
-> Translate the transcript at `output/VN/2026xxxx_vi` to Vietnamese.
-
-Hoặc gọi skill trực tiếp:
-
-```
-/translate-video-segments
-```
-
-Skill đọc `transcript_original.json`, dịch theo style rules (xem `.claude/skills/translate-video-segments/`), ghi `transcript_vi.json`. Pipeline tự resume.
-
-Toàn bộ workflow từ link đến video xuất ra **chạy 1 lần — không cần can thiệp** vì Claude Code tự chạy `pipeline_vi.py` phase 1, gọi skill, rồi chạy `--resume`.
-
-### Cách B — Không có Claude Code, không cần API key (ChatGPT / Gemini web)
-
-Khi pipeline dừng, mở `<work_dir>/TRANSLATE_PENDING.txt`. File này chứa sẵn một **prompt chuẩn** + hướng dẫn từng bước:
-
-1. Mở `transcript_original.json` trong work dir
-2. Mở ChatGPT hoặc Gemini (web). Bắt đầu chat mới
-3. Copy đoạn `----- PROMPT TO COPY -----` từ `TRANSLATE_PENDING.txt`, dán vào chat, dán tiếp nội dung `transcript_original.json` rồi gửi
-4. AI trả về một JSON array. Copy lại
-5. Lưu thành `transcript_vi.json` (UTF-8) cùng folder với `transcript_original.json`
-6. Chạy resume:
-
-   ```bash
-   python pipeline_vi.py --resume "<work_dir>" --file <video_gốc.mp4>
-   ```
-
-Pipeline phát hiện file dịch, skip bước dịch, tiếp tục TTS → mix → xuất video.
-
-> **Lưu ý:** prompt trong `TRANSLATE_PENDING.txt` đã bao gồm rules giọng văn YouTube (bạn/mình/các bạn, drop tiếng đệm 啊/呢/嘛, pinyin tên Trung, romanization tên Hàn), rules length-aware theo duration mỗi segment, và format JSON output strict.
-
-## Sử dụng
-
-### Lồng tiếng Việt
+1. Chay phase 1:
 
 ```bash
-# YouTube/Douyin URL
-python pipeline_vi.py --url "https://v.douyin.com/..." --source-lang zh --voice male
+python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice male --bg-mode duck
+```
 
-# File local
+2. Mo `transcript_original.json`, dich thanh `transcript_vi.json`.
+
+3. Neu muon, bo sung them cac field de TTS doc tu nhien hon ngay trong cung file:
+
+- `text_vi`: ban dich de lam subtitle
+- `text_tts`: ban toi uu de doc TTS
+- `style`: `narration | hook | question | punchline | warning | explanation`
+- `energy`: so tu `0.0` den `1.0`
+
+4. Resume pipeline:
+
+```bash
+python pipeline_vi.py --resume "output/VN/20260614135436_vi" --file input/video.mp4 --voice male --bg-mode duck
+```
+
+Khi resume:
+
+- TTS uu tien dung `text_tts` neu co
+- Neu khong co `text_tts` thi fallback ve `text_vi`
+- Neu co `style` thi pipeline tu suy ra toc do TTS theo bang mapping co dinh
+- Subtitle `transcript_vi.srt` uu tien dung `text_vi`, chi fallback `text_tts` neu thieu
+
+### Style -> speed
+
+```text
+hook        -> 1.05x
+narration   -> 1.00x
+explanation -> 0.98x
+question    -> 0.95x
+warning     -> 0.92x
+punchline   -> 0.90x
+```
+
+Muc tieu:
+
+- Hook nhanh hon de thu hut ngay dau cau
+- Question cham hon mot chut de tao cam giac dat van de
+- Punchline cham hon de nhan y
+- Warning cham hon de nghe ro hon
+- Narration giu nhip tu nhien
+- Transcript cu khong co `style` van mac dinh `narration -> 1.00x`
+
+## AI Director tuy chon
+
+`src/ai_director.py` hien dang la ban rule-based de bo sung `text_tts`, `style`, `energy` ngay trong `transcript_vi.json`.
+
+Chay:
+
+```bash
+python tools/run_ai_director.py output/VN/20260614135436_vi
+```
+
+Lenh nay doc `transcript_vi.json`, them / cap nhat:
+
+- `text_tts`
+- `style`
+- `energy`
+- `pause_before`
+- `pause_after`
+- `note`
+
+roi ghi de tro lai chinh `transcript_vi.json`.
+
+## Su dung
+
+### Long tieng Viet
+
+```bash
+python pipeline_vi.py --url "https://youtube.com/watch?v=..." --source-lang zh --voice male
 python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice male
-
-# Tham số BGM
-python pipeline_vi.py --url ... --bg-mode demucs          # mặc định, chất lượng
-python pipeline_vi.py --url ... --bg-mode duck            # nhanh, giảm -12 dB
-python pipeline_vi.py --url ... --bg-mode duck --bg-duck-db -15
-python pipeline_vi.py --url ... --bg-mode none            # bỏ BGM
+python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice female --bg-mode duck
+python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice male --bg-mode none
 ```
 
-### Lồng tiếng Nhật
+### Resume
 
 ```bash
-python pipeline.py --url ... --source-lang en --voice ja-JP-KeitaNeural
+python pipeline_vi.py --resume "output/VN/20260614135436_vi" --file input/video.mp4 --voice male --bg-mode duck
 ```
 
-### Resume sau khi dịch tay
+### Web local
 
 ```bash
-python pipeline_vi.py --resume "output/VN/20260601120000_vi" --file input/video.mp4
-python pipeline.py --resume "output/20260601120000" --file input/video.mp4
+python app.py
 ```
 
-### Batch nhiều video
+Hoac:
 
 ```bash
-python batch_run_vi.py --excel output/video_link.xlsx     # VI từ Excel
-python batch_run_json.py --json list_video.json          # VI từ JSON
-python batch_run.py --excel output/video_link.xlsx       # JP từ Excel
+uvicorn app:app --reload
 ```
 
-## Cấu trúc output
+## Cau truc output
 
+```text
+output/VN/20260614135436_vi/
+|-- <video_id>.mp4
+|-- original_audio.wav
+|-- no_vocals.wav
+|-- vocals.wav
+|-- transcript_original.json
+|-- transcript_original.srt
+|-- TRANSLATE_PENDING.txt
+|-- transcript_vi.json
+|-- transcript_vi.srt
+|-- segments/
+|-- segments_fit/
+|-- audio_vi_full.wav
+`-- dubbed_video.mp4
 ```
-output/VN/20260601120000_vi/
-├── <video_id>.mp4                  # video gốc đã download
-├── original_audio.wav              # audio gốc 16kHz mono
-├── no_vocals.wav                   # BGM tách (chỉ khi --bg-mode demucs)
-├── vocals.wav                      # giọng tách (chỉ khi --bg-mode demucs)
-├── transcript_original.json        # ASR output
-├── transcript_original.srt
-├── TRANSLATE_PENDING.txt           # hướng dẫn dịch (xoá sau khi dịch xong)
-├── transcript_vi.json              # bản dịch (Path A hoặc B tạo)
-├── transcript_vi.srt
-├── segments/seg_xxx.wav            # TTS từng segment
-├── dubbed_audio.wav                # audio cuối (VI + BGM)
-└── dubbed_video.mp4                # video cuối
-```
 
-## Tính năng
+## Tinh nang
 
-- Download Douyin (Playwright), TikTok, YouTube, 1000+ site qua yt-dlp
-- ASR Azure Speech (zh-CN, en, ja, vi, …)
-- 3 chế độ BGM:
-  - `demucs` — tách giọng/nhạc bằng Demucs (htdemucs), chất lượng cao
-  - `duck` — giảm volume audio gốc theo `--bg-duck-db` rồi đè TTS lên
-  - `none` — base silent, không giữ BGM
-- TTS:
-  - **VI** — LucyLab (giọng `male` / `female`)
-  - **JP** — Azure Neural Voice (mặc định `ja-JP-KeitaNeural`)
-- Timeline fit: tự `atempo` (max 1.4x) khi TTS dài hơn segment gốc
-- Resume từ work dir (`--resume`)
-- Batch từ Excel hoặc JSON
-- Sinh SRT (original + dịch)
-- Sinh metadata YouTube (title/description/tags) + thumbnail prompts qua Gemini (nếu có `google_api_key`)
+- Download video qua yt-dlp va fallback Douyin
+- ASR faster-whisper local hoac Azure Speech
+- LucyLab TTS cho tieng Viet
+- Duck / Demucs / none cho background audio
+- Resume tu work dir
+- `text_tts` / `style` / `energy` ho tro doc tu nhien hon ma van giu workflow cu
+- `style` tu dong map sang toc do TTS co dinh, khong can AI tra ve field `speed`
+- Timeline fit uu tien chat luong nghe tu nhien hon viec ep khop tuyet doi
 
 ## License
 
-MIT.
+MIT

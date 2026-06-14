@@ -77,6 +77,27 @@ def download_video(url: str, output_dir: str) -> str:
     return filepath
 
 
+def preview_video(url: str) -> dict:
+    if not url:
+        raise ValueError("URL cannot be empty")
+
+    canonical = normalize_url(url)
+    if canonical != url:
+        logger.info(f"Normalized preview URL: {url} -> {canonical}")
+
+    with yt_dlp.YoutubeDL({"quiet": True, "skip_download": True}) as ydl:
+        info = ydl.extract_info(canonical, download=False)
+
+    return {
+        "id": info.get("id", ""),
+        "title": info.get("title", ""),
+        "duration": info.get("duration") or 0,
+        "uploader": info.get("uploader", ""),
+        "thumbnail": info.get("thumbnail", ""),
+        "webpage_url": info.get("webpage_url", canonical),
+    }
+
+
 def get_video_id(url: str) -> str:
     with yt_dlp.YoutubeDL({"quiet": True}) as ydl:
         info = ydl.extract_info(url, download=False)

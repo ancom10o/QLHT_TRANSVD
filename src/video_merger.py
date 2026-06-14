@@ -1,6 +1,6 @@
 import os
 import subprocess
-from src.utils import setup_logging
+from src.utils import get_ffmpeg_command, setup_logging
 
 logger = setup_logging("video_merger")
 
@@ -12,7 +12,7 @@ def merge_video(video_path: str, audio_path: str, output_path: str) -> str:
         raise FileNotFoundError(f"Audio not found: {audio_path}")
 
     cmd = [
-        "ffmpeg",
+        get_ffmpeg_command(),
         "-i", video_path,
         "-i", audio_path,
         "-c:v", "copy",

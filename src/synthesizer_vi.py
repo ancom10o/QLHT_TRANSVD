@@ -1,21 +1,52 @@
 """Vietnamese TTS Synthesizer using LucyLab API.
 
 Flow:
-    1. POST ttsLongText → get projectExportId
+    1. POST ttsLongText -> get projectExportId
     2. Poll getExportStatus until state == "completed"
     3. Download audio from returned URL
 """
 import os
 import time
+
 import requests
 from pydub import AudioSegment
+
 import config
 from src.utils import setup_logging
 
 logger = setup_logging("synthesizer_vi")
 
-POLL_INTERVAL = 2  # seconds between status checks
-POLL_TIMEOUT = int(os.getenv("LUCYLAB_POLL_TIMEOUT", "300"))  # max seconds to wait for TTS completion
+POLL_INTERVAL = 2
+POLL_TIMEOUT = int(os.getenv("LUCYLAB_POLL_TIMEOUT", "300"))
+STYLE_SPEED_MAP = {
+    "hook": 1.05,
+    "narration": 1.00,
+    "explanation": 0.98,
+    "question": 0.95,
+    "warning": 0.92,
+    "punchline": 0.90,
+}
+
+
+def _count_words(text: str) -> int:
+    return len([part for part in text.strip().split() if part])
+
+
+def _classify_tts_duration(actual_duration: float, target_duration: float | None) -> str:
+    if not target_duration or target_duration <= 0:
+        return "OK"
+    if actual_duration <= target_duration:
+        return "OK"
+    if actual_duration <= target_duration * 1.15:
+        return "WARNING"
+    if actual_duration <= target_duration * 1.30:
+        return "LONG"
+    return "TOO_LONG"
+
+
+def get_style_speed(style: str | None) -> float:
+    normalized = str(style or "narration").strip().lower() or "narration"
+    return STYLE_SPEED_MAP.get(normalized, 1.0)
 
 
 def _call_lucylab(method: str, input_data: dict) -> dict:
@@ -79,47 +110,36 @@ def synthesize_segment_vi(
     output_path: str,
     target_duration: float | None = None,
     voice_id: str | None = None,
+    segment_id: int | None = None,
+    style: str | None = None,
 ) -> dict:
-    """Synthesize Vietnamese text to audio using LucyLab API.
-
-    Args:
-        text_vi: Vietnamese text to speak
-        output_path: Where to save the WAV file
-        target_duration: Target duration in seconds (for speed adjustment)
-        voice_id: LucyLab voice ID (default from config)
-
-    Returns:
-        dict with path, actual_duration, speed_adjusted, rate_applied
-    """
+    """Synthesize Vietnamese text to audio using LucyLab API."""
     if not voice_id:
-        raise ValueError("voice_id is required. Use --voice male/female or set VIETNAMESE_VOICEID_MALE/FEMALE in .env")
+        raise ValueError(
+            "voice_id is required. Use --voice male/female or set "
+            "VIETNAMESE_VOICEID_MALE/FEMALE in .env"
+        )
     if not config.VIETNAMESE_API_KEY:
         raise ValueError("VIETNAMESE_API_KEY not set in .env")
 
-    max_speed = config.VIETNAMESE_TTS_MAX_SPEED
+    allowed_overflow = config.VIETNAMESE_TIMELINE_MAX_OVERFLOW
+    segment_label = f"[{segment_id}]" if segment_id is not None else "[?]"
+    style_name = str(style or "narration").strip().lower() or "narration"
 
-    # --- Step 1: Estimate optimal speed based on text length and target duration ---
-    # Calibrated from LucyLab male voice: ~19 chars/sec at 1.0x (measured by
-    # running 114 chars through TTS at 1.3x → 4.6s output → 19.1 chars/sec at 1.0x).
-    # Add a 10% safety headroom so we tolerate slight tail silence without
-    # speeding up the audio unnecessarily — users complained the VI voice
-    # sounded rushed compared to the original.
-    chars_per_sec_normal = 19.0
-    safety_headroom = 1.10
-    estimated_normal_duration = len(text_vi) / chars_per_sec_normal
+    char_count = len(text_vi)
+    word_count = _count_words(text_vi)
+    words_per_second = (
+        word_count / target_duration if target_duration and target_duration > 0 else 0.0
+    )
 
-    speed = 1.0
-    if target_duration and estimated_normal_duration > 0:
-        # Only speed up if the natural-paced VI would overflow the target by
-        # more than the safety headroom.
-        estimated_ratio = estimated_normal_duration / (target_duration * safety_headroom)
-        if estimated_ratio > 1.0:
-            speed = min(estimated_ratio, max_speed)
-            speed = round(speed, 2)
+    speed = get_style_speed(style_name)
 
-    # --- Step 2: Call TTS API ---
-    logger.info(f"TTS request: {len(text_vi)} chars, speed={speed}, target={target_duration:.1f}s"
-                if target_duration else f"TTS request: {len(text_vi)} chars, speed={speed}")
+    logger.info(
+        f"{segment_label} TTS request: chars={char_count}, words={word_count}, speed={speed}, "
+        f"target={target_duration:.2f}s, wps={words_per_second:.2f}"
+        if target_duration
+        else f"{segment_label} TTS request: {char_count} chars, speed={speed}"
+    )
 
     result = _call_lucylab("ttsLongText", {
         "text": text_vi,
@@ -131,62 +151,64 @@ def synthesize_segment_vi(
     if not export_id:
         raise RuntimeError(f"No projectExportId in response: {result}")
 
-    logger.info(f"TTS job created: {export_id} (chars={result.get('characterCount', '?')}, "
-                f"blocks={result.get('blockCount', '?')})")
+    logger.info(
+        f"{segment_label} TTS job created: {export_id} "
+        f"(chars={result.get('characterCount', '?')}, blocks={result.get('blockCount', '?')})"
+    )
 
-    # --- Step 3: Poll for completion and download ---
     audio_url = _wait_for_audio(export_id)
-    logger.info(f"TTS completed, downloading audio...")
+    logger.info(f"{segment_label} TTS completed, downloading audio...")
 
-    # Download to a temp file first (API may return mp3 or wav)
     temp_path = output_path + ".tmp"
     _download_audio(audio_url, temp_path)
 
-    # Convert to WAV for consistency with the rest of the pipeline
     audio = AudioSegment.from_file(temp_path)
     audio.export(output_path, format="wav")
     os.remove(temp_path)
 
     actual_duration = len(audio) / 1000.0
     speed_adjusted = speed != 1.0
+    overflow_seconds = (
+        round(max(0.0, actual_duration - target_duration), 3) if target_duration else 0.0
+    )
+    duration_status = _classify_tts_duration(actual_duration, target_duration)
+    if target_duration and actual_duration > target_duration + allowed_overflow:
+        logger.warning(
+            f"{segment_label} Segment remains long ({actual_duration:.1f}s vs "
+            f"{target_duration:.1f}s target, +{overflow_seconds:.2f}s overflow). "
+            f"Style-based speed {speed}x was kept - consider shortening the translation."
+        )
 
-    # --- Step 4: If still too long, we can't re-synthesize easily (API cost),
-    # just log a warning for CapCut adjustment ---
-    if target_duration and actual_duration > target_duration * 1.1:
-        if speed < max_speed:
-            # Try once more with higher speed
-            new_speed = min(actual_duration / target_duration * speed, max_speed)
-            new_speed = round(new_speed, 2)
-            logger.info(
-                f"Re-adjusting speed: {actual_duration:.1f}s → ~{target_duration:.1f}s "
-                f"(speed: {speed} → {new_speed})"
-            )
-
-            result2 = _call_lucylab("ttsLongText", {
-                "text": text_vi,
-                "userVoiceId": voice_id,
-                "speed": new_speed,
-            })
-
-            export_id2 = result2.get("projectExportId")
-            if export_id2:
-                audio_url2 = _wait_for_audio(export_id2)
-                _download_audio(audio_url2, temp_path)
-                audio = AudioSegment.from_file(temp_path)
-                audio.export(output_path, format="wav")
-                os.remove(temp_path)
-                actual_duration = len(audio) / 1000.0
-                speed = new_speed
-                speed_adjusted = True
-        else:
-            logger.warning(
-                f"Segment too long ({actual_duration:.1f}s vs {target_duration:.1f}s target). "
-                f"Already at max speed {max_speed}x — adjust in CapCut."
-            )
+    if duration_status == "TOO_LONG":
+        logger.error(
+            "%s TOO_LONG_SEGMENT original=%.2fs tts=%.2fs wps=%.2f text=%r",
+            segment_label,
+            target_duration or 0.0,
+            actual_duration,
+            words_per_second,
+            text_vi,
+        )
+    elif duration_status in {"WARNING", "LONG"}:
+        logger.warning(
+            "%s duration status=%s original=%.2fs tts=%.2fs wps=%.2f",
+            segment_label,
+            duration_status,
+            target_duration or 0.0,
+            actual_duration,
+            words_per_second,
+        )
 
     return {
         "path": output_path,
         "actual_duration": round(actual_duration, 3),
         "speed_adjusted": speed_adjusted,
         "rate_applied": f"{speed}x",
+        "speed_ratio": round(speed, 3),
+        "overflow_seconds": overflow_seconds,
+        "original_duration": round(target_duration, 3) if target_duration else None,
+        "char_count": char_count,
+        "word_count": word_count,
+        "words_per_second": round(words_per_second, 2) if words_per_second else 0.0,
+        "duration_status": duration_status,
+        "style": style_name,
     }

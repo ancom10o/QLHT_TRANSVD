@@ -1,12 +1,7 @@
-"""Write TRANSLATE_PENDING.txt with instructions for both Claude Code users
-and casual users (no API key, no CLI tools — use ChatGPT / Gemini web UI).
+"""Write TRANSLATE_PENDING.txt with instructions for manual translation."""
 
-The pipeline writes this file when the translation step is reached and the
-expected translated transcript JSON does not yet exist on disk. The file is
-a self-contained set of instructions: the user picks Path A (Claude Code) or
-Path B (web AI), produces the translated JSON, and runs ``--resume`` to
-continue.
-"""
+from __future__ import annotations
+
 import os
 
 
@@ -14,32 +9,50 @@ def write_hint(work_dir: str, target_lang: str, source_lang: str) -> str:
     """Create ``<work_dir>/TRANSLATE_PENDING.txt`` and return its path."""
     is_vi = target_lang == "vi-VN"
     target_name = "Vietnamese" if is_vi else "Japanese"
-    out_field = "text_vi" if is_vi else "text_jp"
     out_file = "transcript_vi.json" if is_vi else "transcript_jp.json"
     resume_script = "pipeline_vi.py" if is_vi else "pipeline.py"
-    pace = ("Vietnamese: ~12 chars/sec normal, ~15 chars/sec max at 1.3x"
-            if is_vi
-            else "Japanese: ~7-8 chars/sec normal, ~10 chars/sec max at 1.3x")
+    pace = (
+        "Vietnamese: keep spoken phrasing short enough to fit naturally in each segment"
+        if is_vi
+        else "Japanese: keep spoken phrasing compact and natural for dubbing"
+    )
 
     if is_vi:
-        style_rules = """- Bạn / mình / các bạn (never mày/tao, never ông/bà).
-- Casual YouTube-creator tone, direct, skip filler.
-- Chinese-origin character names → pinyin (e.g. 方太谢 → Fang Tai-xie).
-- Korean drama names → Korean Romanization the VN audience knows
-  (e.g. 朱志勋 → Joo Ji-hoon, 河智苑 → Ha Ji-won).
-- Brand names stay original (Mercedes, Samsung). Sino-Vietnamese only when
-  everyday ("kiểm sát viên" OK, but "tự tử" not "tự sát" in casual tone).
-- Drop Chinese discourse particles (啊/呢/嘛/吧).
-- Bleeped/censored segments (text contains only "**" or punctuation): use a
-  short Vietnamese exclamation like "Hả." or "Á." — DO NOT output "..." or
-  empty string (the TTS service rejects pure-punctuation text)."""
+        extra_fields = """- Add these Vietnamese fields per segment:
+  - "text_vi": subtitle-friendly Vietnamese translation
+  - "text_tts": spoken Vietnamese optimized for TTS timing
+  - "style": one of narration, hook, question, punchline, warning, explanation
+  - "energy": float from 0.0 to 1.0
+- If a segment is already short and natural, "text_tts" can be the same as "text_vi".
+- Do not add outside information.
+- Do not use markdown.
+- Keep the meaning accurate, but make the Vietnamese sound natural for short-form video."""
+        style_rules = """- Tone: natural Vietnamese for YouTube / TikTok review voice.
+- Use ban / minh / cac ban naturally. Avoid overly formal wording.
+- Drop filler sounds and unnecessary padding.
+- If the segment is very short, make "text_tts" extremely short.
+- Keep "text_vi" readable for subtitle use.
+- Suggested style and energy:
+  - hook: 0.75
+  - question: 0.70
+  - punchline: 0.80
+  - warning: 0.75
+  - explanation: 0.55
+  - narration: 0.55"""
+        verify_line = (
+            f"python -c \"import json; d=json.load(open(r'{work_dir}/{out_file}', encoding='utf-8')); "
+            "print('segments:', len(d)); print('first text_vi:', d[0].get('text_vi')); "
+            "print('first text_tts:', d[0].get('text_tts'))\""
+        )
     else:
-        style_rules = """- Casual plain form (だ/である体), NOT polite (です/ます体).
-- タメ口, short and punchy, drop unnecessary particles.
-- For Chinese sources: use Japanese readings/meanings of shared 漢字, not
-  Chinese. Watch false friends (手紙 JP=letter / ZH=toilet paper).
-- Bleeped segments (text contains only "**"): use a short exclamation
-  like "あー" or "うっ" — DO NOT output "..." or empty string."""
+        extra_fields = """- Add one field per segment:
+  - "text_jp": Japanese translation of "text"."""
+        style_rules = """- Use casual plain Japanese.
+- Keep lines concise enough for dubbing."""
+        verify_line = (
+            f"python -c \"import json; d=json.load(open(r'{work_dir}/{out_file}', encoding='utf-8')); "
+            "print('segments:', len(d)); print('first text_jp:', d[0].get('text_jp'))\""
+        )
 
     hint_path = os.path.join(work_dir, "TRANSLATE_PENDING.txt")
     with open(hint_path, "w", encoding="utf-8") as f:
@@ -52,78 +65,57 @@ Target language : {target_lang} ({target_name})
 Work directory  : {work_dir}
 
 The pipeline stopped at Step 4 because {out_file} does not exist yet.
-Pick ONE of the two paths below to create that file, then resume.
-
-
-==============================================================
-PATH A — Claude Code users (or anyone with Claude subscription)
-==============================================================
-
-In Claude Code, say:
-
-    Translate the transcript at {work_dir} to {target_name}.
-
-(or run the skill directly: /translate-video-segments)
-
-The translate-video-segments skill reads transcript_original.json, applies
-the same style rules shown below, and writes {out_file} with one "{out_field}"
-field added per segment.
-
-
-==============================================================
-PATH B — No API key, no Claude Code (ChatGPT / Gemini web UI)
-==============================================================
+Create that file, then resume the pipeline.
 
 1. Open transcript_original.json in this folder.
-2. Open ChatGPT or Gemini (web). Start a fresh chat.
-3. Paste the PROMPT BELOW, then paste the entire contents of
-   transcript_original.json directly after it, and send.
-4. The AI returns a JSON array. Copy it.
-5. Save the copy as {out_file} in this folder (same directory as
-   transcript_original.json). Make sure encoding is UTF-8.
+2. Open ChatGPT or Gemini in a fresh chat.
+3. Paste the prompt below.
+4. Paste the entire contents of transcript_original.json right after the prompt.
+5. Save the AI result as {out_file} in this folder with UTF-8 encoding.
 6. Resume:
 
     python {resume_script} --resume "{work_dir}" --file <original_video.mp4>
 
 ----- PROMPT TO COPY -----
-You are translating an ASR transcript for a YouTube dub from {source_lang}
-to {target_name}. Below is a JSON array of segments. Each has: id, text,
-start, end, duration (seconds).
+You are translating an ASR transcript for a YouTube dub from {source_lang} to {target_name}.
+Below is a JSON array of segments. Each segment has:
+- id
+- text
+- start
+- end
+- duration
 
 OUTPUT FORMAT (STRICT):
-- Return ONE JSON array, same length, same order, same ids.
-- Preserve every original field: id, text, start, end, duration.
-- ADD one new string field per segment: "{out_field}"
-- "{out_field}" must be the {target_name} translation of "text".
-- Output valid JSON only — no markdown fences, no commentary.
+- Return one JSON array only.
+- Keep the same length, order, and ids.
+- Preserve the original fields: id, text, start, end, duration.
+{extra_fields}
+- Output valid JSON only. No markdown fences. No commentary.
 
 STYLE:
 {style_rules}
 
-DURATION-AWARE LENGTH (CRITICAL):
-- Each segment carries duration (seconds). The TTS that runs after this
-  step must fit in that window. Spoken pace: {pace}.
-- Short (<4s): use the shortest natural phrasing, drop particles.
-- Medium (4-8s): natural casual speech, prefer shorter synonyms.
-- Long (>8s): more room, but still tight — avoid bloat.
-- When in doubt, choose the SHORTER form.
+DURATION AWARE:
+- Each segment must stay short enough for dubbing.
+- {pace}
+- If timing is tight, shorten the spoken field first.
+- Keep important meaning.
 
 CONSISTENCY:
-- Use the same translation for recurring character names, recurring terms,
-  and register/pronouns across the whole transcript.
+- Keep names, repeated terms, and pronouns consistent across the full transcript.
 
-Now translate this JSON, return only the translated JSON array:
+Now translate this JSON and return only the JSON array:
 
 (paste transcript_original.json contents here)
 ----- END PROMPT -----
 
-If the AI replies with the JSON wrapped in ```json ... ``` fences, strip
-the fences before saving. Verify the saved file with:
+If the AI wraps the JSON in markdown fences, remove them before saving.
+Verify the saved file with:
 
-    python -c "import json; d=json.load(open(r'{work_dir}/{out_file}', encoding='utf-8')); print('segments:', len(d)); print('first {out_field}:', d[0].get('{out_field}'))"
+    {verify_line}
 
-The pipeline will detect {out_file} on resume, skip Step 4, and continue
-with TTS, audio fitting, video merge, and metadata generation.
+The pipeline will detect {out_file} on resume and continue with TTS, audio fitting,
+video merge, and export.
 """
         )
     return hint_path

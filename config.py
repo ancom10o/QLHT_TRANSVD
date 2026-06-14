@@ -12,9 +12,20 @@ def _require_env(key: str) -> str:
         sys.exit(1)
     return value
 
-# Required
-AZURE_SPEECH_KEY = _require_env("AZURE_SPEECH_KEY")
-AZURE_SPEECH_REGION = _require_env("AZURE_SPEECH_REGION")
+ASR_PROVIDER = os.getenv("ASR_PROVIDER", "azure").strip().lower()
+
+# Required only when using Azure ASR
+if ASR_PROVIDER == "azure":
+    AZURE_SPEECH_KEY = _require_env("AZURE_SPEECH_KEY")
+    AZURE_SPEECH_REGION = _require_env("AZURE_SPEECH_REGION")
+else:
+    AZURE_SPEECH_KEY = os.getenv("AZURE_SPEECH_KEY", "")
+    AZURE_SPEECH_REGION = os.getenv("AZURE_SPEECH_REGION", "")
+
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "small")
+WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
+WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+FFMPEG_PATH = os.getenv("FFMPEG_PATH", "").strip()
 
 # Optional with defaults
 TTS_VOICE = os.getenv("TTS_VOICE", "ja-JP-KeitaNeural")
@@ -24,12 +35,15 @@ AUDIO_SAMPLE_RATE = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
 OUTPUT_DIR = os.getenv("OUTPUT_DIR", "./output")
 # Vietnamese TTS (LucyLab API)
 VIETNAMESE_API_KEY = os.getenv("VIETNAMESE_API_KEY", "")
+VIETNAMESE_VOICEID = os.getenv("VIETNAMESE_VOICEID", "").strip()
 VIETNAMESE_VOICEID_MALE = os.getenv("VIETNAMESE_VOICEID_MALE", "")
 VIETNAMESE_VOICEID_FEMALE = os.getenv("VIETNAMESE_VOICEID_FEMALE", "")
 LUCYLAB_API_URL = os.getenv("LUCYLAB_API_URL", "https://api.lucylab.io/json-rpc")
-VIETNAMESE_TTS_MAX_SPEED = float(os.getenv("VIETNAMESE_TTS_MAX_SPEED", "1.3"))
-# Slow down factor for Vietnamese audio (0.82 = 18% slower, 1.0 = no change)
-AUDIO_SLOW_FACTOR = float(os.getenv("AUDIO_SLOW_FACTOR", "0.82"))
+VIETNAMESE_TTS_MAX_SPEED = float(os.getenv("VIETNAMESE_TTS_MAX_SPEED", "1.15"))
+VIETNAMESE_TIMELINE_MAX_OVERFLOW = float(os.getenv("VIETNAMESE_TIMELINE_MAX_OVERFLOW", "0.5"))
+VIETNAMESE_NATURAL_WPS = float(os.getenv("VIETNAMESE_NATURAL_WPS", "2.7"))
+# Slow down factor for Vietnamese audio (1.0 = no change)
+AUDIO_SLOW_FACTOR = float(os.getenv("AUDIO_SLOW_FACTOR", "1.0"))
 VIETNAMESE_OUTPUT_DIR = os.getenv("VIETNAMESE_OUTPUT_DIR", "")
 VOICE_TYPE = os.getenv("VOICE_TYPE", os.getenv("Voice_type", "")).strip().lower()
 

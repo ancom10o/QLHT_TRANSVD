@@ -1,6 +1,5 @@
 import json
 import time
-import azure.cognitiveservices.speech as speechsdk
 import config
 from src.utils import setup_logging
 
@@ -8,6 +7,14 @@ logger = setup_logging("transcriber")
 
 
 def transcribe(audio_path: str, language: str) -> list[dict]:
+    if config.ASR_PROVIDER == "whisper":
+        return _transcribe_with_whisper(audio_path, language)
+    return _transcribe_with_azure(audio_path, language)
+
+
+def _transcribe_with_azure(audio_path: str, language: str) -> list[dict]:
+    import azure.cognitiveservices.speech as speechsdk
+
     speech_config = speechsdk.SpeechConfig(
         subscription=config.AZURE_SPEECH_KEY,
         region=config.AZURE_SPEECH_REGION,
@@ -85,6 +92,71 @@ def transcribe(audio_path: str, language: str) -> list[dict]:
     logger.info(f"After splitting: {len(segments)} segments")
 
     return segments
+
+
+def _transcribe_with_whisper(audio_path: str, language: str) -> list[dict]:
+    from faster_whisper import WhisperModel
+
+    whisper_language = _map_whisper_language(language)
+    logger.info(
+        "Starting transcription with faster-whisper: %s (language: %s, model: %s, device: %s, compute: %s)",
+        audio_path,
+        whisper_language,
+        config.WHISPER_MODEL,
+        config.WHISPER_DEVICE,
+        config.WHISPER_COMPUTE_TYPE,
+    )
+
+    model = WhisperModel(
+        config.WHISPER_MODEL,
+        device=config.WHISPER_DEVICE,
+        compute_type=config.WHISPER_COMPUTE_TYPE,
+    )
+    raw_segments, _info = model.transcribe(
+        audio_path,
+        language=whisper_language,
+        vad_filter=True,
+    )
+
+    segments = []
+    for idx, segment in enumerate(raw_segments, start=1):
+        text = segment.text.strip()
+        if not text:
+            continue
+
+        start = round(float(segment.start), 3)
+        end = round(float(segment.end), 3)
+        duration = round(max(0.0, end - start), 3)
+        segments.append({
+            "id": idx,
+            "text": text,
+            "start": start,
+            "end": end,
+            "duration": duration,
+        })
+        logger.info(f"Segment {idx}: [{start:.1f}s-{end:.1f}s] {text[:50]}...")
+
+    logger.info(f"Transcription complete: {len(segments)} raw segments")
+
+    segments = split_long_segments(segments, max_duration=10.0)
+    logger.info(f"After splitting: {len(segments)} segments")
+
+    return segments
+
+
+def _map_whisper_language(language: str) -> str | None:
+    normalized = (language or "").strip()
+    mapping = {
+        "zh": "zh",
+        "zh-CN": "zh",
+        "en": "en",
+        "en-US": "en",
+        "ja": "ja",
+        "ja-JP": "ja",
+        "vi": "vi",
+        "vi-VN": "vi",
+    }
+    return mapping.get(normalized, normalized.lower() or None)
 
 
 def split_long_segments(segments: list[dict], max_duration: float = 10.0) -> list[dict]:

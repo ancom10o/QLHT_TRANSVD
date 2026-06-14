@@ -14,7 +14,7 @@ import os
 import subprocess
 
 import config
-from src.utils import setup_logging
+from src.utils import get_ffmpeg_command, setup_logging
 
 logger = setup_logging("vocal_separator")
 
@@ -129,7 +129,7 @@ def _save_wav(path: str, arr, sample_rate: int) -> None:
 def _normalize(src: str, dst: str, sample_rate: str) -> None:
     """Re-encode raw stem to mono PCM at the pipeline's sample rate."""
     cmd = [
-        "ffmpeg", "-y", "-i", src,
+        get_ffmpeg_command(), "-y", "-i", src,
         "-ac", "1",
         "-ar", sample_rate,
         "-acodec", "pcm_s16le",

@@ -80,6 +80,8 @@ logs/
 output/
 downloads/
 input/
+uploads/
+Video/
 
 # ============================================================
 # AI / dev-tool local state
@@ -99,6 +101,7 @@ list_video.json
 get_content_url.json
 video_links.txt
 scripts/
+test_api/
 
 # ============================================================
 # Legacy local folders

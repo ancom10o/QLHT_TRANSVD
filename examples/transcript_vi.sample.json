@@ -1,0 +1,35 @@
+[
+  {
+    "id": 1,
+    "text": "This restaurant looks normal, but the line outside is crazy.",
+    "start": 0.0,
+    "end": 2.4,
+    "duration": 2.4,
+    "text_vi": "Quán này nhìn bình thường thôi, nhưng bên ngoài xếp hàng kín luôn.",
+    "text_tts": "Quán này bình thường thôi, mà xếp hàng kín luôn.",
+    "style": "hook",
+    "energy": 0.75
+  },
+  {
+    "id": 2,
+    "text": "Why do so many people come here every day?",
+    "start": 2.4,
+    "end": 4.3,
+    "duration": 1.9,
+    "text_vi": "Vì sao ngày nào cũng đông người tới đây thế?",
+    "text_tts": "Sao ngày nào cũng đông vậy?",
+    "style": "question",
+    "energy": 0.7
+  },
+  {
+    "id": 3,
+    "text": "The answer is their sauce.",
+    "start": 4.3,
+    "end": 5.7,
+    "duration": 1.4,
+    "text_vi": "Lý do nằm ở phần nước sốt của họ.",
+    "text_tts": "Bí quyết là nước sốt.",
+    "style": "punchline",
+    "energy": 0.8
+  }
+]

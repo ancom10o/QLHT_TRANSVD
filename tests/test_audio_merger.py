@@ -1,7 +1,7 @@
 import os
 from pydub import AudioSegment
 from pydub.generators import Sine
-from src.audio_merger import merge_segments
+from src.audio_merger import fit_segments_to_timeline, merge_segments
 
 
 def _make_segment_file(path: str, duration_ms: int = 1000):
@@ -116,3 +116,28 @@ def test_merge_segments_applies_background_gain(tmp_path):
     # round-trip through pydub + 16-bit PCM export
     assert quiet.dBFS < full.dBFS - 10
     assert abs(len(quiet) / 1000.0 - 3.0) < 0.1
+
+
+def test_fit_segments_allows_soft_overflow(tmp_path):
+    seg_dir = str(tmp_path / "segments")
+    fit_dir = str(tmp_path / "fit")
+    os.makedirs(seg_dir)
+
+    _make_segment_file(os.path.join(seg_dir, "seg_001.wav"), 1300)
+
+    segments = [
+        {"id": 1, "start": 0.0, "end": 1.0, "duration": 1.0},
+        {"id": 2, "start": 1.0, "end": 2.0, "duration": 1.0},
+    ]
+
+    adjustments = fit_segments_to_timeline(
+        segments,
+        seg_dir,
+        fit_dir,
+        max_speedup=1.15,
+        allowed_overflow_s=0.5,
+    )
+
+    assert adjustments[0]["status"] == "ALLOW_OVERFLOW"
+    fitted = AudioSegment.from_wav(os.path.join(fit_dir, "seg_001.wav"))
+    assert abs(len(fitted) / 1000.0 - 1.3) < 0.1

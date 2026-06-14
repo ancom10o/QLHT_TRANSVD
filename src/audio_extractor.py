@@ -1,7 +1,7 @@
 import os
 import subprocess
 import config
-from src.utils import setup_logging
+from src.utils import get_ffmpeg_command, setup_logging
 
 logger = setup_logging("audio_extractor")
 
@@ -13,7 +13,7 @@ def extract_audio(video_path: str, output_path: str) -> str:
     sample_rate = str(config.AUDIO_SAMPLE_RATE)
 
     cmd = [
-        "ffmpeg", "-i", video_path,
+        get_ffmpeg_command(), "-i", video_path,
         "-vn",
         "-ar", sample_rate,
         "-ac", "1",

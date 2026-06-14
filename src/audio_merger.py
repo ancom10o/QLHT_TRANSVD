@@ -4,7 +4,8 @@ import subprocess
 
 from pydub import AudioSegment
 
-from src.utils import setup_logging, ensure_dir
+import config
+from src.utils import setup_logging, ensure_dir, get_ffmpeg_command
 
 logger = setup_logging("audio_merger")
 
@@ -13,7 +14,8 @@ def fit_segments_to_timeline(
     segments: list[dict],
     src_dir: str,
     dst_dir: str,
-    max_speedup: float = 1.4,
+    max_speedup: float | None = None,
+    allowed_overflow_s: float | None = None,
     tolerance_s: float = 0.1,
 ) -> list[dict]:
     """Compress segments whose audio overflows into the next segment's start time.
@@ -31,7 +33,8 @@ def fit_segments_to_timeline(
         segments: ordered list of dicts with id, start, end, duration
         src_dir: directory containing seg_NNN.wav files
         dst_dir: directory to write the fitted seg_NNN.wav files
-        max_speedup: max atempo ratio (default 1.4 = +40%)
+        max_speedup: max atempo ratio (default: VIETNAMESE_TTS_MAX_SPEED)
+        allowed_overflow_s: allow this much spill past the original gap before speeding up
         tolerance_s: overflows below this many seconds are ignored
 
     Returns:
@@ -41,6 +44,11 @@ def fit_segments_to_timeline(
         or "STILL_OVERFLOWS" (capped at max_speedup, will still bleed).
     """
     ensure_dir(dst_dir)
+    ffmpeg_cmd = get_ffmpeg_command()
+    if max_speedup is None:
+        max_speedup = config.VIETNAMESE_TTS_MAX_SPEED
+    if allowed_overflow_s is None:
+        allowed_overflow_s = config.VIETNAMESE_TIMELINE_MAX_OVERFLOW
     adjustments: list[dict] = []
 
     for i, seg in enumerate(segments):
@@ -58,11 +66,14 @@ def fit_segments_to_timeline(
         else:
             available_s = float("inf")
 
+        soft_limit_s = available_s + allowed_overflow_s if available_s != float("inf") else float("inf")
+
         if actual_s <= available_s + tolerance_s:
             shutil.copyfile(src, dst)
             adjustments.append({
                 "id": seg["id"],
                 "available": round(available_s, 2) if available_s != float("inf") else None,
+                "soft_limit": round(soft_limit_s, 2) if soft_limit_s != float("inf") else None,
                 "before": round(actual_s, 2),
                 "after": round(actual_s, 2),
                 "speed": 1.0,
@@ -70,11 +81,29 @@ def fit_segments_to_timeline(
             })
             continue
 
-        target_ratio = actual_s / available_s
+        if actual_s <= soft_limit_s + tolerance_s:
+            shutil.copyfile(src, dst)
+            overflow = actual_s - available_s
+            logger.info(
+                f"Seg {seg['id']}: keeping natural pacing with {overflow:.2f}s soft overflow "
+                f"(limit {allowed_overflow_s:.2f}s)"
+            )
+            adjustments.append({
+                "id": seg["id"],
+                "available": round(available_s, 2) if available_s != float("inf") else None,
+                "soft_limit": round(soft_limit_s, 2) if soft_limit_s != float("inf") else None,
+                "before": round(actual_s, 2),
+                "after": round(actual_s, 2),
+                "speed": 1.0,
+                "status": "ALLOW_OVERFLOW",
+            })
+            continue
+
+        target_ratio = actual_s / soft_limit_s
         speed = min(target_ratio, max_speedup)
 
         result = subprocess.run(
-            ["ffmpeg", "-y", "-i", src, "-filter:a", f"atempo={speed:.3f}", dst],
+            [ffmpeg_cmd, "-y", "-i", src, "-filter:a", f"atempo={speed:.3f}", dst],
             capture_output=True, text=True,
         )
         if result.returncode != 0:
@@ -86,6 +115,7 @@ def fit_segments_to_timeline(
             adjustments.append({
                 "id": seg["id"],
                 "available": round(available_s, 2),
+                "soft_limit": round(soft_limit_s, 2),
                 "before": round(actual_s, 2),
                 "after": round(actual_s, 2),
                 "speed": 1.0,
@@ -94,10 +124,11 @@ def fit_segments_to_timeline(
             continue
 
         new_dur_s = len(AudioSegment.from_wav(dst)) / 1000.0
-        status = "FIT" if new_dur_s <= available_s + tolerance_s else "STILL_OVERFLOWS"
+        status = "FIT" if new_dur_s <= soft_limit_s + tolerance_s else "STILL_OVERFLOWS"
 
         msg = (
-            f"Seg {seg['id']}: {actual_s:.2f}s > {available_s:.2f}s gap, "
+            f"Seg {seg['id']}: {actual_s:.2f}s > {available_s:.2f}s gap "
+            f"(soft limit {soft_limit_s:.2f}s), "
             f"sped {speed:.2f}x -> {new_dur_s:.2f}s [{status}]"
         )
         if status == "STILL_OVERFLOWS":
@@ -108,6 +139,7 @@ def fit_segments_to_timeline(
         adjustments.append({
             "id": seg["id"],
             "available": round(available_s, 2),
+            "soft_limit": round(soft_limit_s, 2),
             "before": round(actual_s, 2),
             "after": round(new_dur_s, 2),
             "speed": round(speed, 3),
@@ -115,9 +147,11 @@ def fit_segments_to_timeline(
         })
 
     fit_count = sum(1 for a in adjustments if a["status"] == "FIT")
+    soft_count = sum(1 for a in adjustments if a["status"] == "ALLOW_OVERFLOW")
     overflow_count = sum(1 for a in adjustments if a["status"] == "STILL_OVERFLOWS")
     logger.info(
         f"Timeline fit: {len(adjustments)} segments | "
+        f"{soft_count} kept with soft overflow <= {allowed_overflow_s:.2f}s | "
         f"{fit_count} compressed to fit | "
         f"{overflow_count} still overflow (above {max_speedup}x cap)"
     )

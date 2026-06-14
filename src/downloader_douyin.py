@@ -23,7 +23,7 @@ from pathlib import Path
 import requests
 from playwright.sync_api import sync_playwright
 
-from src.utils import setup_logging, ensure_dir
+from src.utils import setup_logging, ensure_dir, get_ffmpeg_command
 
 logger = setup_logging("downloader_douyin")
 
@@ -163,7 +163,7 @@ def _download_stream(url: str, dest: Path) -> int:
 
 def _ffmpeg_mux(video_path: Path, audio_path: Path, output_path: Path) -> None:
     cmd = [
-        "ffmpeg", "-y",
+        get_ffmpeg_command(), "-y",
         "-i", str(video_path),
         "-i", str(audio_path),
         "-c", "copy",

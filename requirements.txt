@@ -1,4 +1,8 @@
 azure-cognitiveservices-speech>=1.40.0
+faster-whisper>=1.1.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+python-multipart>=0.0.9
 pydub>=0.25.1
 audioop-lts>=0.2.2; python_version >= "3.13"
 srt>=3.5.3
