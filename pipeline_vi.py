@@ -10,8 +10,10 @@ from datetime import datetime
 import config
 from src.audio_extractor import extract_audio
 from src.audio_merger import fit_segments_to_timeline, merge_segments
+from src.auto_translator import translate_work_dir as auto_translate_work_dir
 from src.content_generator import generate_content
 from src.downloader import download_video
+from src.gemini_translator import translate_transcript_with_gemini
 from src.srt_generator import generate_srt
 from src.synthesizer_vi import get_style_speed, synthesize_segment_vi
 from src.transcriber import save_transcript, transcribe
@@ -132,9 +134,13 @@ def _get_tts_text_and_field(segment: dict) -> tuple[str, str]:
     if text_vi:
         return text_vi, "text_vi"
 
+    text_fallback = str(segment.get("text", "") or "").strip()
+    if text_fallback:
+        return text_fallback, "text"
+
     segment_id = segment.get("id", "?")
     raise ValueError(
-        f"Segment {segment_id} is missing both text_vi and text_tts in transcript_vi.json"
+        f"Segment {segment_id} is missing text_tts, text_vi, and text in transcript_vi.json"
     )
 
 
@@ -147,9 +153,31 @@ def _get_subtitle_text(segment: dict) -> str:
     if text_tts:
         return text_tts
 
+    text_fallback = str(segment.get("text", "") or "").strip()
+    if text_fallback:
+        return text_fallback
+
     segment_id = segment.get("id", "?")
     raise ValueError(
-        f"Segment {segment_id} is missing both text_vi and text_tts for transcript_vi.srt"
+        f"Segment {segment_id} is missing text_vi, text_tts, and text for transcript_vi.srt"
+    )
+
+
+def _has_directed_vi_fields(segments: list[dict]) -> bool:
+    return any(
+        str(seg.get("text_vi", "") or "").strip() or str(seg.get("text_tts", "") or "").strip()
+        for seg in segments
+    )
+
+
+def _log_translation_shape(segments: list[dict]) -> None:
+    if _has_directed_vi_fields(segments):
+        logger.info("Loaded translated transcript with text_vi/text_tts fields")
+        return
+
+    logger.warning(
+        "Loaded translated transcript without text_vi/text_tts; "
+        "pipeline will fall back to the translated text field for subtitle and TTS"
     )
 
 
@@ -326,6 +354,7 @@ def run_pipeline_vi(
     bg_duck_db: float = -12.0,
 ) -> dict:
     start_time = time.time()
+    disable_auto_translate = os.getenv("DISABLE_AUTO_TRANSLATE", "").strip() == "1"
 
     lang_code = LANG_MAP.get(source_lang, source_lang)
     logger.info(f"Source language: {lang_code} -> Vietnamese")
@@ -400,7 +429,39 @@ def run_pipeline_vi(
         logger.info(f"Reusing existing translation: {transcript_vi_path}")
         with open(transcript_vi_path, encoding="utf-8") as f:
             segments = json.load(f)
+        _log_translation_shape(segments)
+    elif config.GOOGLE_API_KEY and not disable_auto_translate:
+        logger.info(
+            "GOOGLE_API_KEY detected - auto translating transcript with Gemini model %s",
+            config.TRANSLATION_MODEL_ID,
+        )
+        try:
+            segments = translate_transcript_with_gemini(
+                segments=segments,
+                api_key=config.GOOGLE_API_KEY,
+                model_id=config.TRANSLATION_MODEL_ID,
+                source_lang=source_lang,
+            )
+            with open(transcript_vi_path, "w", encoding="utf-8") as f:
+                json.dump(segments, f, ensure_ascii=False, indent=2)
+            logger.info(f"Auto-translated transcript saved: {transcript_vi_path}")
+        except Exception as exc:
+            logger.error("Gemini dubbing translation failed: %s", exc)
+            logger.info("Trying strict JSON auto translator before falling back to manual translation")
+            if auto_translate_work_dir(work_dir):
+                with open(transcript_vi_path, encoding="utf-8") as f:
+                    segments = json.load(f)
+                _log_translation_shape(segments)
+                logger.info("Strict JSON auto translation succeeded")
+            else:
+                _write_translate_pending_hint(work_dir, "vi-VN", source_lang)
+                logger.warning(
+                    "Translation pending - Gemini failed, see TRANSLATE_PENDING.txt in work dir"
+                )
+                return {"status": "translate_pending", "work_dir": work_dir}
     else:
+        if disable_auto_translate:
+            logger.info("Auto translation disabled for this run - waiting for manual conversion")
         _write_translate_pending_hint(work_dir, "vi-VN", source_lang)
         logger.warning("Translation pending - see TRANSLATE_PENDING.txt in work dir")
         return {"status": "translate_pending", "work_dir": work_dir}

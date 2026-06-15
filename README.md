@@ -7,7 +7,7 @@ Tu dong long tieng video YouTube / TikTok / Douyin / file local sang tieng Viet,
 ```text
 URL/file -> Download -> Extract audio -> (Demucs tach BGM)
         -> ASR (faster-whisper local hoac Azure Speech)
-        -> Dung de dich tay transcript
+        -> Dich transcript (tu dong bang Gemini neu co key, hoac dan tay)
         -> TTS (LucyLab cho VI, Azure cho JP)
         -> Khop timeline -> Mix voi BGM -> Ghep vao video
 ```
@@ -18,7 +18,8 @@ URL/file -> Download -> Extract audio -> (Demucs tach BGM)
 - `ffmpeg` trong PATH
 - Tai khoan LucyLab neu long tieng Viet
 - Azure Speech chi bat buoc neu dung `ASR_PROVIDER=azure` hoac TTS tieng Nhat
-- Gemini API key la tuy chon, chi dung cho metadata / thumbnail
+- Gemini API key la tuy chon. Neu co `GOOGLE_API_KEY`, pipeline co the tu dong dich transcript sang `transcript_vi.json`
+- Mac dinh repo dang dung `gemini-1.5-flash` cho transcript, metadata va cac buoc Gemini khac neu ban khong override trong `.env`
 
 ```bash
 pip install -r requirements.txt
@@ -28,7 +29,10 @@ cp .env.example .env
 
 ## Workflow dich transcript
 
-Buoc dich transcript la buoc can can thiep tay. Sau khi ASR xong, pipeline tu dung va tao `TRANSLATE_PENDING.txt` trong work dir.
+Buoc dich transcript co 2 che do:
+
+- Neu co `GOOGLE_API_KEY`: pipeline se tu dong goi Gemini de tao `transcript_vi.json`
+- Neu khong co key, hoac Gemini loi: pipeline dung lai va tao `TRANSLATE_PENDING.txt` de ban dan tay
 
 1. Chay phase 1:
 
@@ -36,16 +40,18 @@ Buoc dich transcript la buoc can can thiep tay. Sau khi ASR xong, pipeline tu du
 python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice male --bg-mode duck
 ```
 
-2. Mo `transcript_original.json`, dich thanh `transcript_vi.json`.
+2. Neu Gemini auto translate da bat, pipeline se tu tao `transcript_vi.json`.
 
-3. Neu muon, bo sung them cac field de TTS doc tu nhien hon ngay trong cung file:
+3. Neu can lam tay, mo `transcript_original.json`, dich thanh `transcript_vi.json`.
+
+4. Neu muon, bo sung them cac field de TTS doc tu nhien hon ngay trong cung file:
 
 - `text_vi`: ban dich de lam subtitle
 - `text_tts`: ban toi uu de doc TTS
 - `style`: `narration | hook | question | punchline | warning | explanation`
 - `energy`: so tu `0.0` den `1.0`
 
-4. Resume pipeline:
+5. Resume pipeline:
 
 ```bash
 python pipeline_vi.py --resume "output/VN/20260614135436_vi" --file input/video.mp4 --voice male --bg-mode duck
@@ -109,6 +115,9 @@ python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice male
 python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice female --bg-mode duck
 python pipeline_vi.py --file input/video.mp4 --source-lang zh --voice male --bg-mode none
 ```
+
+Neu da co `GOOGLE_API_KEY`, lenh tren se thu auto translate transcript bang Gemini theo prompt co dinh roi moi chay tiep.
+Neu Gemini that bai, pipeline se roi ve workflow `TRANSLATE_PENDING.txt` nhu cu.
 
 ### Resume
 
